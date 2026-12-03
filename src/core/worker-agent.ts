@@ -110,6 +110,7 @@ export interface WorkerResult {
 }
 
 export interface ToolExecutionPolicy {
+  transformArgs?(toolName: string, args: Record<string, any>): Record<string, any>;
   blockReason?(toolName: string, args: Record<string, any>): string | undefined;
   observeResult?(toolName: string, args: Record<string, any>, result: unknown): void | Promise<void>;
 }
@@ -503,7 +504,8 @@ Please complete this subtask and report your findings.`,
             const { toolName: repairedName, args: repairedArgs } = repaired;
             logger.warn(`  [Worker] Repaired tool call: ${repairedName} (invalid token in name)`);
             try {
-              const blockReason = this.toolExecutionPolicy?.blockReason?.(repairedName, repairedArgs);
+              const executionArgs = this.toolExecutionPolicy?.transformArgs?.(repairedName, repairedArgs) ?? repairedArgs;
+              const blockReason = this.toolExecutionPolicy?.blockReason?.(repairedName, executionArgs);
               if (blockReason) {
                 conversationHistory.push({ role: 'assistant', content: '' });
                 conversationHistory.push({
@@ -512,10 +514,10 @@ Please complete this subtask and report your findings.`,
                 });
                 continue;
               }
-              const repResult = await this.mcpManager.getClient().executeTool(repairedName, repairedArgs);
-              await this.observeToolResult(repairedName, repairedArgs, repResult);
+              const repResult = await this.mcpManager.getClient().executeTool(repairedName, executionArgs);
+              await this.observeToolResult(repairedName, executionArgs, repResult);
               toolsUsed.push(repairedName);
-              toolCalls.push({ name: repairedName, args: repairedArgs });
+              toolCalls.push({ name: repairedName, args: executionArgs });
               const repText = typeof repResult === 'string' ? repResult : JSON.stringify(repResult);
               conversationHistory.push({ role: 'assistant', content: '' });
               conversationHistory.push({
@@ -803,20 +805,21 @@ Tools used: ${spawnResult.toolsUsed.join(', ')}`;
               args.dryRun === true &&
               (toolName.includes('edit_file') || toolName.includes('write_file') || toolName.includes('create_file'));
 
-            const blockReason = this.toolExecutionPolicy?.blockReason?.(toolName, args);
+            const executionArgs = this.toolExecutionPolicy?.transformArgs?.(toolName, args) ?? args;
+            const blockReason = this.toolExecutionPolicy?.blockReason?.(toolName, executionArgs);
             if (blockReason) {
-              toolCalls.push({ name: toolName, args });
+              toolCalls.push({ name: toolName, args: executionArgs });
               conversationHistory.push(formatToolResult(toolCall.id, toolName, `Blocked: ${blockReason}`));
               logger.warn(`  [Worker] Blocked ${toolName} until customer verification`);
               continue;
             }
 
             // Regular MCP tool execution
-            const result = await this.mcpManager.getClient().executeTool(toolName, args);
-            await this.observeToolResult(toolName, args, result);
+            const result = await this.mcpManager.getClient().executeTool(toolName, executionArgs);
+            await this.observeToolResult(toolName, executionArgs, result);
 
             toolsUsed.push(toolName);
-            toolCalls.push({ name: toolName, args });
+            toolCalls.push({ name: toolName, args: executionArgs });
 
             // Check if tool returned images (multimodal support)
             let toolResultText: string;

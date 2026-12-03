@@ -35,7 +35,10 @@ import {
   resolveJivaModelEnvironment,
 } from './model-environment.js';
 import { RuntimeConfigLoader, runtimeConfigLoader } from '../../runtime-config/loader.js';
-import { RuntimeConfigCache } from '../../runtime-config/cache.js';
+import {
+  RuntimeConfigCache,
+  hasRuntimeConfigGenerationChanged,
+} from '../../runtime-config/cache.js';
 import { AgentSession } from '../../runtime-config/agent-session.js';
 import {
   ConversationResult,
@@ -112,6 +115,8 @@ interface ActiveSession {
   orchestrator: ModelOrchestrator;
   /** Present when the session was booted from a runtime config (Kai). */
   agentSession?: AgentSession;
+  /** GCS generation used to build this live session. */
+  runtimeConfigGeneration?: string;
   info: SessionInfo;
   /** Kai identity captured at creation — used later (e.g. destroy/persist). */
   identity?: SessionIdentityOptions;
@@ -176,7 +181,47 @@ export class SessionManager extends EventEmitter {
       }
     }
 
-    // Fast path — session already active
+    // Fast path — session already active. Runtime configs use a stable URI, so
+    // compare its GCS generation before reuse. A directive republish updates
+    // that generation and the next turn transparently rebuilds the agent with
+    // the current directive while preserving conversation and verified context.
+    if (this.sessions.has(key)) {
+      const activeSession = this.sessions.get(key)!;
+      if (runtimeConfigUri && activeSession.runtimeConfigGeneration) {
+        const latest = await runtimeConfigCache.get(runtimeConfigUri);
+        if (hasRuntimeConfigGenerationChanged(
+          activeSession.runtimeConfigGeneration,
+          latest.generation,
+        )) {
+          logger.info('runtime_config.active_session_stale', {
+            tenantId,
+            sessionId,
+            activeGeneration: activeSession.runtimeConfigGeneration,
+            latestGeneration: latest.generation,
+          });
+
+          const previousIdentity = activeSession.identity;
+          const incomingTrustedCustomer = identity?.trustedCustomer;
+          const previousTrustedCustomer = previousIdentity?.trustedCustomer;
+          const trustedCustomer = incomingTrustedCustomer
+            ? mergeTrustedCustomerContext(
+              previousTrustedCustomer,
+              incomingTrustedCustomer,
+            )
+            : previousTrustedCustomer;
+          identity = {
+            ...previousIdentity,
+            ...identity,
+            ...(trustedCustomer ? { trustedCustomer } : {}),
+          };
+
+          await this.destroySession(tenantId, sessionId, {
+            finalizeConversation: false,
+          });
+        }
+      }
+    }
+
     if (this.sessions.has(key)) {
       if (agentConfig) {
         logger.warn(
@@ -291,9 +336,11 @@ export class SessionManager extends EventEmitter {
       // When booting from a runtime config (Kai flow), load + validate the
       // document once (cached per URI) and wrap it in an isolated AgentSession.
       let agentSession: AgentSession | undefined;
+      let runtimeConfigGeneration: string | undefined;
       if (runtimeConfigUri) {
         logger.info('runtime_config.requested', { tenantId, sessionId, runtimeConfigUri });
         const cached = await runtimeConfigCache.get(runtimeConfigUri);
+        runtimeConfigGeneration = cached.generation;
         agentSession = new AgentSession({ sessionId, runtimeConfig: cached.config });
         logger.info('runtime_config.session_created', {
           sessionId,
@@ -632,6 +679,7 @@ export class SessionManager extends EventEmitter {
         orchestrationLogger: orchLogger,
         orchestrator,
         agentSession,
+        runtimeConfigGeneration,
         identity,
         info,
       };
@@ -655,7 +703,11 @@ export class SessionManager extends EventEmitter {
   /**
    * Destroy a session and persist state
    */
-  async destroySession(tenantId: string, sessionId: string): Promise<void> {
+  async destroySession(
+    tenantId: string,
+    sessionId: string,
+    options: { finalizeConversation?: boolean } = {},
+  ): Promise<void> {
     const key = this.getSessionKey(tenantId, sessionId);
     const session = this.sessions.get(key);
 
@@ -704,10 +756,12 @@ export class SessionManager extends EventEmitter {
 
       // Session explicitly closed (or idled out) — produce a conversation result
       // when the conversation is substantial. Best-effort: never blocks destroy.
-      try {
-        await this.finalizeConversation(tenantId, sessionId);
-      } catch (error) {
-        logger.warn(`[SessionManager] Summary generation on destroy failed for ${key}:`, error);
+      if (options.finalizeConversation !== false) {
+        try {
+          await this.finalizeConversation(tenantId, sessionId);
+        } catch (error) {
+          logger.warn(`[SessionManager] Summary generation on destroy failed for ${key}:`, error);
+        }
       }
 
       // Flush orchestration logs for this session

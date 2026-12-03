@@ -32,6 +32,17 @@ interface GcsMetadata {
   generation?: string | number;
 }
 
+export function hasRuntimeConfigGenerationChanged(
+  activeGeneration: string | undefined,
+  latestGeneration: string | undefined,
+): boolean {
+  return Boolean(
+    activeGeneration
+      && latestGeneration
+      && activeGeneration !== latestGeneration,
+  );
+}
+
 export class RuntimeConfigCache {
   private entries: Map<string, CachedRuntimeConfig> = new Map();
 

@@ -19,6 +19,7 @@ import { serializeAgentContext } from './utils/serialize-agent-context.js';
 import { applyCaseOfferResponse } from './utils/case-offer.js';
 import {
   applyIdentityToolResult,
+  bindTrustedToolArguments,
   customerToolBlockReason,
   mergeTrustedCustomerContext,
 } from './utils/identity-verification.js';
@@ -130,6 +131,7 @@ export class DualAgent {
     this.manager = new ManagerAgent(this.orchestrator, this.workspace, this.personaManager || undefined, this.orchLogger, config.systemPrompt);
     this.worker = new WorkerAgent(this.orchestrator, this.mcpManager, this.workspace, this.maxIterations, this.personaManager || undefined, this.orchLogger, config.systemPrompt);
     this.worker.setToolExecutionPolicy({
+      transformArgs: (toolName, args) => bindTrustedToolArguments(this.trustedCustomer, toolName, args),
       blockReason: (toolName) => customerToolBlockReason(this.trustedCustomer, toolName),
       observeResult: (toolName, _args, result) => {
         if (this.trustedCustomer) applyIdentityToolResult(this.trustedCustomer, toolName, result);

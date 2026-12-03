@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyIdentityToolResult,
+  bindTrustedToolArguments,
   canonicalToolName,
   customerToolBlockReason,
   isCustomerIdentityVerified,
@@ -24,6 +25,35 @@ test('blocks customer and case tools before verification but leaves general tool
   assert.match(customerToolBlockReason(context, 'KaiMCP__find_customer') ?? '', /verification is required/i);
   assert.equal(customerToolBlockReason(context, 'ClientMCP__send_customer_otp'), undefined);
   assert.equal(customerToolBlockReason(context, 'KeubMCP__db_get_locations'), undefined);
+});
+
+test('binds chat case creation to the server-trusted conversation id', () => {
+  const context = publicContext();
+  const supplied = {
+    sourceId: 'hallucinated-session-id',
+    subject: 'Recent delivery issue',
+  };
+
+  const bound = bindTrustedToolArguments(
+    context,
+    'KaiMCP__create_support_case_for_chat_session',
+    supplied,
+  );
+
+  assert.equal(bound.sourceId, 'conversation-1');
+  assert.equal(bound.subject, 'Recent delivery issue');
+  assert.equal(supplied.sourceId, 'hallucinated-session-id');
+});
+
+test('blocks chat case creation when the signed session has no conversation id', () => {
+  const context: TrustedCustomerContext = {
+    organizationId: 'org-1',
+    agentId: 'agent-1',
+  };
+  assert.match(
+    customerToolBlockReason(context, 'KaiMCP__create_support_case_for_chat_session') ?? '',
+    /trusted chat session is required/i,
+  );
 });
 
 test('records a successfully sent client MCP OTP challenge', () => {

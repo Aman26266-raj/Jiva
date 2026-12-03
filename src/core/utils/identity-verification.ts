@@ -154,8 +154,32 @@ export function customerToolBlockReason(
   toolName: string,
 ): string | undefined {
   const name = canonicalToolName(toolName);
+  if (name === 'create_support_case_for_chat_session' && !context?.conversationId) {
+    return 'A trusted chat session is required before a support case can be created. Do not ask the customer for a session ID; ask them to retry after reconnecting the chat.';
+  }
   if (!RESTRICTED_CUSTOMER_TOOLS.has(name) || isCustomerIdentityVerified(context)) return undefined;
   return 'Secure customer verification is required before reading or changing customer records, chat history, or support cases. Use the configured send_customer_otp and verify_customer_otp tools first. If those tools are unavailable, explain that secure verification is not available for this agent; do not ask for an organization ID.';
+}
+
+/**
+ * Bind platform-owned identifiers at the final tool-execution boundary.
+ *
+ * The model may select a tool, but it must never choose which trusted chat
+ * session a case belongs to.  The signed session bootstrap already supplied
+ * that UUID, so overwrite any generated value immediately before execution.
+ */
+export function bindTrustedToolArguments(
+  context: TrustedCustomerContext | undefined,
+  toolName: string,
+  args: Record<string, any>,
+): Record<string, any> {
+  if (
+    canonicalToolName(toolName) === 'create_support_case_for_chat_session'
+    && context?.conversationId
+  ) {
+    return { ...args, sourceId: context.conversationId };
+  }
+  return args;
 }
 
 /** Consume the standardized client MCP OTP contract and Kai customer lookup result. */
